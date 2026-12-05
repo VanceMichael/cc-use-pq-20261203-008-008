@@ -49,9 +49,21 @@ function verifyManifests(state: State, record: Report) {
 }
 
 function verifyReceipts(state: State, record: Report) {
+  for (const supplement of Object.values(state.manifests.supplements)) {
+    const manifest = state.manifests.items[supplement.manifest];
+    record("manifest supplement", supplement.id, checkSeal(supplement) && manifest?.hash === supplement.manifestHash
+      && manifest.origin === supplement.origin && manifest.destination === supplement.destination);
+  }
   for (const batch of Object.values(state.receiving.batches)) {
     const manifest = state.manifests.items[batch.manifest];
     record("receipt batch", batch.id, checkSeal(batch) && manifest?.destination === batch.terminal);
+    record("receipt basis", batch.id, manifest !== undefined && batch.basis === digest({ manifest: manifest.hash,
+      supplements: batch.supplements.map(item => state.manifests.supplements[item]?.hash) }));
+    for (const item of batch.supplements) {
+      const supplement = state.manifests.supplements[item];
+      record("receipt supplement", item, supplement?.manifest === batch.manifest
+        && supplement.manifestHash === manifest?.hash);
+    }
     batch.rows.forEach((row, index) => {
       const link = state.receiving.byBooking[row.booking];
       const declared = manifest?.rows.find(item => item.booking === row.booking);
@@ -133,9 +145,15 @@ export function inspectState(state: State): Issue[] {
   verifyFinancials(state, record);
   for (const entry of Object.values(state.mailbox)) {
     const source = entry.topic === "manifest" ? state.manifests.items[entry.item]
-      : entry.topic === "receipt" ? state.receiving.batches[entry.item] : state.statements[entry.item];
+      : entry.topic === "receipt" ? state.receiving.batches[entry.item]
+        : entry.topic === "supplement" ? state.manifests.supplements[entry.item]
+          : state.statements[entry.item];
+    const lease = entry.history.find(item => item.id === entry.ack?.lease);
     record("delivery artifact", entry.id, source?.hash === entry.artifact
-      && (!entry.ack || (entry.ack.lease === entry.lease?.id && entry.ack.acknowledgedAt < entry.lease.until)));
+      && (!entry.ack || (lease?.operator === entry.ack.operator
+        && entry.ack.artifact === entry.artifact
+        && entry.ack.acknowledgedAt >= lease.grantedAt && entry.ack.acknowledgedAt <= lease.until)));
+    record("delivery prerequisite", entry.id, entry.prerequisites.every(item => state.mailbox[item] !== undefined));
   }
   return issues;
 }

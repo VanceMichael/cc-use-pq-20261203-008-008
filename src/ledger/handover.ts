@@ -2,6 +2,9 @@ import { allow, fields, id, integer, lookup, requireThat, scoped, sum } from "..
 import type { Context, Data } from "../rules.js";
 import { activeLoad } from "../booking/reservations.js";
 import type { Booking, BookingState } from "../booking/reservations.js";
+import { view } from "../delivery/mailbox.js";
+import type { Delivery } from "../delivery/mailbox.js";
+import { supplementFor } from "../terminal/manifests.js";
 import type { State } from "./state.js";
 
 const priority: Readonly<Record<BookingState, number>> = {
@@ -35,11 +38,34 @@ function bookingRow(booking: Booking, state: State) {
   };
 }
 
+function deliveryRows(state: State, slot: { origin: string; destination: string }, ctx: Context) {
+  const global = ctx.actor.role === "finance" || ctx.actor.role === "planner";
+  const allowed = new Set([slot.origin, slot.destination, ctx.actor.scope]);
+  return Object.values(state.mailbox)
+    .filter(message => global || message.parties.some(party => allowed.has(party)))
+    .sort((a, b) => a.position - b.position || a.id.localeCompare(b.id))
+    .map(message => view(state.mailbox, message, ctx.now));
+}
+
+function acceptanceGaps(mail: Record<string, Delivery>, manifestId: string | undefined, now: number) {
+  if (!manifestId) {
+    return [];
+  }
+  const manifestDelivery = mail["manifest." + manifestId];
+  const supplement = Object.values(mail).filter(item => item.topic === "supplement" && item.item === manifestId);
+  return [manifestDelivery, ...supplement].filter((item): item is Delivery => item !== undefined)
+    .filter(item => item.ack === undefined)
+    .map(item => view(mail, item, now));
+}
+
 export function board(state: State, input: Data, ctx: Context) {
-  allow(ctx.actor, "planner", "gate", "clerk", "receiver", "finance");
+  allow(ctx.actor, "planner", "gate", "clerk", "receiver", "finance", "relay");
   fields(input, ["slot", "limit"]);
   const slot = lookup(state.slots, id(input.slot), "slot");
-  if (ctx.actor.role !== "planner" && ctx.actor.role !== "finance") {
+  if (ctx.actor.role === "relay") {
+    requireThat(ctx.actor.scope === slot.origin || ctx.actor.scope === slot.destination,
+      "forbidden-scope", slot.id, 403);
+  } else if (ctx.actor.role !== "planner" && ctx.actor.role !== "finance") {
     scoped(ctx.actor, ctx.actor.role === "receiver" ? slot.destination : slot.origin);
   }
   const limit = input.limit === undefined ? 40 : integer(input.limit, "limit", 1, 200);
@@ -76,12 +102,16 @@ export function board(state: State, input: Data, ctx: Context) {
   }
   const manifestKey = state.manifests.bySlot[slot.id];
   const manifest = manifestKey ? state.manifests.items[manifestKey] : undefined;
+  const delivered = deliveryRows(state, slot, ctx);
   return {
     slot: slot.id,
     asOf: ctx.now,
     manifest: manifest?.hash,
+    supplement: manifest ? supplementFor(state.manifests, manifest.id)?.hash : undefined,
     totalBookings: selected.length,
     rows: selected.slice(0, limit).map(item => bookingRow(item, state)),
+    deliveries: delivered.slice(0, limit),
+    acceptance: acceptanceGaps(state.mailbox, manifest?.id, ctx.now).slice(0, limit),
     actions: Object.fromEntries(Object.entries(actions).map(([key, items]) => [key,
       { count: items.length, first: items.slice(0, limit) },
     ])),

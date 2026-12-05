@@ -2,7 +2,7 @@ import { estimate, getBooking, slotLoad } from "../booking/reservations.js";
 import { viewBill } from "../finance/settlement.js";
 import { readStatement, statementRows } from "../finance/statements.js";
 import { unsettled } from "../terminal/receipts.js";
-import { pending } from "../delivery/mailbox.js";
+import { pending, status } from "../delivery/mailbox.js";
 import { allow, fields, id, lookup, requireThat, scoped } from "../rules.js";
 import type { Data, Context } from "../rules.js";
 import { bayStatus } from "../terminal/yard.js";
@@ -61,10 +61,12 @@ function slotStatus(state: State, data: Data, ctx: Context) {
 }
 
 function deliveryArtifact(state: State, data: Data, ctx: Context): unknown {
-  allow(ctx.actor, "relay");
+  allow(ctx.actor, "relay", "receiver", "finance");
   fields(data, ["id", "lease"]);
   const entry = lookup(state.mailbox, id(data.id), "delivery");
-  scoped(ctx.actor, entry.audience);
+  requireThat(entry.audience === ctx.actor.scope || entry.parties.includes(ctx.actor.scope)
+    || (entry.topic === "statement" && ctx.actor.role === "finance"),
+  "forbidden-scope", entry.id, 403);
   const lease = entry.lease;
   requireThat(lease && lease.id === data.lease && lease.operator === ctx.actor.name && lease.until > ctx.now && !entry.ack,
     "stale-lease", entry.id);
@@ -73,6 +75,9 @@ function deliveryArtifact(state: State, data: Data, ctx: Context): unknown {
   }
   if (entry.topic === "receipt") {
     return lookup(state.receiving.batches, entry.item, "receipt artifact");
+  }
+  if (entry.topic === "supplement") {
+    return lookup(state.manifests.supplements, entry.item, "supplement artifact");
   }
   return lookup(state.statements, entry.item, "statement artifact");
 }
@@ -105,8 +110,9 @@ export function readModel(state: State, command: string, data: Data, ctx: Contex
     case "statement.get":
       return readStatement(state.statements, data, ctx);
     case "delivery.pending":
-      fields(data, []);
-      return pending(state.mailbox, ctx);
+      return pending(state.mailbox, data, ctx);
+    case "delivery.status":
+      return status(state.mailbox, data, ctx);
     case "delivery.artifact":
       return deliveryArtifact(state, data, ctx);
     default:

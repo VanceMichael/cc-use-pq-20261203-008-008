@@ -34,7 +34,7 @@ export function emptyState(): State {
     gates: { notes: {}, byBooking: {} },
     decisions: { records: {}, byBooking: {} },
     refusals: {},
-    manifests: { items: {}, bySlot: {} },
+    manifests: { items: {}, bySlot: {}, supplements: {} },
     receiving: { batches: {}, byBooking: {}, resolutions: {} },
     ledger: { bills: {}, byBooking: {}, credits: {} },
     statements: {},

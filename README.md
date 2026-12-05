@@ -34,7 +34,10 @@ PORT=3040 npm start -- ./freight.sqlite
 - `manifest.preview` 显示待查磅单、仓位或跨货件封签重复。发车时起运场站可用 `manifest.issue` 把已核准且入库的货生成一份清单，并可附预览摘要防止使用过时方案。存在未处置到场货时清单整份保留待办。
 - `receipt.record` 指明清单号及摘要，每行写运单、接收时间、封签和复磅值。每票接收一次。一行不合法会撤回整次请求。差异要写原因，提交后保留原值。
 - `receipt.resolve` 由目的场站不同人员按独立凭证核定采用起运或接收数值。已离站但缺回执或待裁决的货可在 `handover.board` 看到。
-- 清单、回执批次、对账按指定受众进入投递箱。受众代理用 `delivery.claim` 获取租约，通过 `delivery.artifact` 查取工件，提交 `delivery.ack` 时须给当前租约和正确摘要。未完成的租约到期后可再领，失败可调用 `delivery.retry` 安排退避。
+- 清单、回执批次、补充装车说明和对账按指定受众进入投递箱。同一列车内，到站回执要等清单（及回执所引用的补充说明）被接受后才能领取；别的列车或不相干的工件不共享前件。
+- 受众代理用 `delivery.claim` 获取租约，通过 `delivery.artifact` 查取工件。提交 `delivery.receive` 表示已收到、仍在复查，工件会保留但并不放行后续材料；提交 `delivery.ack` 时须给当前租约、正确摘要和接受凭证。未完成的租约到期后可再领，失败可调用 `delivery.retry` 安排退避。`delivery.pending`、`delivery.status` 和 `handover.board` 显示待投递、已收未认、前件已清、被哪份接受卡住及失败原因。
+- 重连后如对方已记录接受而本方未收到确认，可用 `delivery.confirm` 引用对方先前租约补交接受凭证；确认仍记在原承租工人名下，不会改写成新工人的确认。重领的租约不能代替旧租约完成接受。
+- `manifest.supplement` 在清单交付后补发附加装车交接说明，沿用原清单编号和校验值，并以原清单为其来源。`receipt.record` 用 `supplement` 指明依据哪套已接受的补充材料，批次和裁决都记录该成套材料的摘要（`basis`）。
 
 ### 出账
 

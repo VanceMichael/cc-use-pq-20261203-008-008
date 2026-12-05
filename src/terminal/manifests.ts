@@ -4,8 +4,8 @@ import { clearanceFor } from "./clearance.js";
 import type { Decisions } from "./clearance.js";
 import { gateNote } from "./gates.js";
 import type { GateBook, Refusals } from "./gates.js";
-import { allow, available, digest, distinct, fields, id, integer,
-  lookup, requireThat, scoped, sum } from "../rules.js";
+import { allow, available, digest, distinct, fields, fingerprint, id, integer,
+  lookup, requireThat, scoped, sum, text } from "../rules.js";
 import type { Context, Data } from "../rules.js";
 
 export interface ManifestRow {
@@ -38,9 +38,26 @@ export interface Manifest {
   hash: string;
 }
 
+/** A post-departure loading note that extends an already delivered manifest.
+ *  It keeps the original manifest number and checksum as its source so a
+ *  receipt can tell which accepted material set it relies on. */
+export interface Supplement {
+  id: string;
+  manifest: string;
+  manifestHash: string;
+  origin: string;
+  destination: string;
+  issuedAt: number;
+  issuedBy: string;
+  note: string;
+  evidence: string;
+  hash: string;
+}
+
 export interface Manifests {
   items: Record<string, Manifest>;
   bySlot: Record<string, string>;
+  supplements: Record<string, Supplement>;
 }
 
 export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
@@ -127,4 +144,26 @@ export function findManifestRow(manifest: Manifest, booking: string): ManifestRo
   const row = manifest.rows.find(entry => entry.booking === booking);
   requireThat(row, "cargo-not-dispatched", booking);
   return row;
+}
+
+export function issueSupplement(manifests: Manifests, input: Data, ctx: Context): Supplement {
+  allow(ctx.actor, "clerk");
+  fields(input, ["id", "manifest", "hash", "note", "evidence"]);
+  const key = id(input.id);
+  available(manifests.supplements, key, "supplement");
+  const manifest = lookup(manifests.items, id(input.manifest, "manifest"), "manifest");
+  scoped(ctx.actor, manifest.origin);
+  requireThat(manifest.hash === input.hash, "manifest-version", manifest.id);
+  const body = { id: key, manifest: manifest.id, manifestHash: manifest.hash,
+    origin: manifest.origin, destination: manifest.destination, issuedAt: ctx.now,
+    issuedBy: ctx.actor.name, note: text(input.note, "supplement note", 240),
+    evidence: fingerprint(input.evidence) };
+  const supplement = { ...body, hash: digest(body) };
+  manifests.supplements[key] = supplement;
+  return supplement;
+}
+
+export function supplementFor(manifests: Manifests, manifest: string): Supplement | undefined {
+  return Object.values(manifests.supplements).filter(item => item.manifest === manifest)
+    .sort((a, b) => a.issuedAt - b.issuedAt || a.id.localeCompare(b.id)).at(-1);
 }

@@ -5,9 +5,9 @@ import { generateBill, issueCredit } from "../finance/settlement.js";
 import { issueStatement } from "../finance/statements.js";
 import { measure, deny } from "../terminal/gates.js";
 import { inspect } from "../terminal/clearance.js";
-import { issueManifest } from "../terminal/manifests.js";
+import { issueManifest, issueSupplement } from "../terminal/manifests.js";
 import { recordReceipt, resolveReceipt } from "../terminal/receipts.js";
-import { acknowledge, claim, delay, enqueue } from "../delivery/mailbox.js";
+import { acknowledge, claim, confirm, delay, enqueue, receive, deliveryKey, supplement } from "../delivery/mailbox.js";
 import { reviewDeparture } from "../terminal/readiness.js";
 import { id, requireThat } from "../rules.js";
 import type { Context, Data } from "../rules.js";
@@ -56,13 +56,25 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
       const manifest = issueManifest(state.manifests, state.slots, state.bookings, state.gates, state.decisions,
         state.refusals, payload, ctx);
       loadTrain(state.yard, manifest.rows, ctx);
-      enqueue(state.mailbox, "manifest", manifest.id, manifest.destination, manifest.hash, ctx);
+      enqueue(state.mailbox, "manifest", manifest.id, manifest.destination, manifest.hash, ctx,
+        { sender: manifest.origin, parties: [manifest.origin, manifest.destination] });
       return manifest;
     }
+    case "manifest.supplement": {
+      const supplementRecord = issueSupplement(state.manifests, input, ctx);
+      supplement(state.mailbox, "supplement", supplementRecord.id, supplementRecord.destination,
+        supplementRecord.hash, deliveryKey("manifest", supplementRecord.manifest), ctx);
+      return supplementRecord;
+    }
     case "receipt.record": {
-      const receipt = recordReceipt(state.receiving, state.manifests, state.bookings, input, ctx);
+      const receipt = recordReceipt(state.receiving, state.manifests, state.bookings, input, ctx,
+        id => Boolean(state.mailbox[deliveryKey("supplement", id)]?.ack));
       const manifest = state.manifests.items[receipt.manifest]!;
-      enqueue(state.mailbox, "receipt", receipt.id, manifest.origin, receipt.hash, ctx);
+      const prerequisites = receipt.deliveries
+        .map(item => deliveryKey(item.topic, item.item))
+        .filter(key => Boolean(state.mailbox[key]));
+      enqueue(state.mailbox, "receipt", receipt.id, manifest.origin, receipt.hash, ctx,
+        { sender: receipt.terminal, parties: [receipt.terminal, manifest.origin], prerequisites });
       return receipt;
     }
     case "receipt.resolve":
@@ -74,13 +86,18 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
       return issueCredit(state.ledger, input, ctx);
     case "statement.issue": {
       const statement = issueStatement(state.statements, state.ledger, state.manifests, state.bookings, input, ctx);
-      enqueue(state.mailbox, "statement", statement.id, statement.carrier, statement.hash, ctx);
+      enqueue(state.mailbox, "statement", statement.id, statement.carrier, statement.hash, ctx,
+        { sender: "finance", parties: [statement.carrier] });
       return statement;
     }
     case "delivery.claim":
       return claim(state.mailbox, input, ctx);
+    case "delivery.receive":
+      return receive(state.mailbox, input, ctx);
     case "delivery.ack":
       return acknowledge(state.mailbox, input, ctx);
+    case "delivery.confirm":
+      return confirm(state.mailbox, input, ctx);
     case "delivery.retry":
       return delay(state.mailbox, input, ctx);
     default:
